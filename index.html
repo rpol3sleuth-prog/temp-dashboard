@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Temp Logger</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mut:#667085;--ln:#d9dde3;--ac:#d9480f;--bd:#e3e6ea}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#171c23;--tx:#e8ebef;--mut:#98a2b3;--ln:#2a313b;--ac:#ff8a4c;--bd:#232a33}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:12px}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+#cur{font-size:48px;font-weight:600;line-height:1}
+.mut{color:var(--mut);font-size:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--ln);border-radius:8px;padding:6px 12px;cursor:pointer}
+button.on{background:var(--ac);border-color:var(--ac);color:#fff}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+.stats b{display:block;font-size:22px}
+svg{width:100%;height:auto;display:block;touch-action:pan-y}
+#tip{min-height:20px;font-size:14px}
+#msg{color:var(--ac);font-size:14px;margin:0 0 8px}
+label{display:block;margin:8px 0 2px;font-size:14px}
+input{width:100%;font:inherit;padding:8px;border:1px solid var(--ln);border-radius:8px;background:var(--bg);color:var(--tx)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <div id="main">
+    <div class="card top">
+      <div><div id="cur">--</div><div class="mut" id="upd">Loading…</div></div>
+      <div class="row"><button id="u">°F</button><button id="gear">Settings</button></div>
+    </div>
+    <div class="card">
+      <div class="row" id="ranges" style="margin-bottom:12px"></div>
+      <p id="msg"></p>
+      <svg id="ch" viewBox="0 0 700 260" role="img" aria-label="Temperature chart"></svg>
+      <div id="tip" class="mut">&nbsp;</div>
+    </div>
+    <div class="card stats">
+      <div><span class="mut">Min</span><b id="mn">--</b></div>
+      <div><span class="mut">Avg</span><b id="av">--</b></div>
+      <div><span class="mut">Max</span><b id="mx">--</b></div>
+    </div>
+  </div>
+  <div id="cfg" class="card" hidden>
+    <h2 style="margin-top:0">Settings</h2>
+    <p class="mut">Saved only in this browser. Nothing here is stored in the page or the repo.</p>
+    <label for="f1">Supabase project URL</label><input id="f1" placeholder="https://xxxx.supabase.co" autocomplete="off">
+    <label for="f2">Publishable (anon) key</label><input id="f2" autocomplete="off">
+    <label for="f3">Viewer key</label><input id="f3" type="password" autocomplete="off">
+    <div class="row" style="margin-top:12px"><button id="save" class="on">Save</button><button id="back">Cancel</button></div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get(k){ try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v){ try { localStorage.setItem(k, v); } catch (e) {} }
+};
+let hours = +store.get('hours') || 24, unit = store.get('unit') || 'C', data = [];
+const cfg = () => ({ url: store.get('url') || '', key: store.get('key') || '', vk: store.get('vk') || '' });
+const cv = c => unit === 'F' ? c * 9 / 5 + 32 : c;
+const fmt = c => cv(c).toFixed(1) + '°' + unit;
+const RANGES = [[1, '1h'], [6, '6h'], [24, '24h'], [168, '7d']];
+
+function buildRanges() {
+  $('ranges').innerHTML = '';
+  RANGES.forEach(([h, label]) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.className = h === hours ? 'on' : '';
+    b.onclick = () => { hours = h; store.set('hours', h); buildRanges(); load(); };
+    $('ranges').appendChild(b);
+  });
+  $('u').textContent = unit === 'C' ? '°F' : '°C';
+}
+
+function showCfg(on) {
+  $('cfg').hidden = !on; $('main').hidden = on;
+  if (on) { const c = cfg(); $('f1').value = c.url; $('f2').value = c.key; $('f3').value = c.vk; }
+}
+
+async function load() {
+  const c = cfg();
+  if (!c.url || !c.key || !c.vk) { showCfg(true); return; }
+  try {
+    const h = { 'Content-Type': 'application/json', apikey: c.key };
+    if (c.key.startsWith('eyJ')) h.Authorization = 'Bearer ' + c.key;
+    const r = await fetch(c.url.replace(/\/+$/, '') + '/rest/v1/rpc/get_readings',
+      { method: 'POST', headers: h, body: JSON.stringify({ p_key: c.vk, p_hours: hours }) });
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.message || 'HTTP ' + r.status); }
+    data = (await r.json()).map(d => ({ t: new Date(d.t), c: d.c, lo: d.lo, hi: d.hi }));
+    $('msg').textContent = '';
+    render();
+  } catch (e) {
+    $('msg').textContent = e.message === 'invalid key' ? 'Viewer key rejected. Check Settings.' : 'Could not load data: ' + e.message;
+  }
+}
+
+function render() {
+  if (!data.length) {
+    $('cur').textContent = '--'; $('upd').textContent = 'No readings in this range';
+    ['mn', 'av', 'mx'].forEach(i => $(i).textContent = '--');
+    $('ch').innerHTML = ''; return;
+  }
+  const last = data[data.length - 1];
+  $('cur').textContent = fmt(last.c);
+  $('upd').textContent = 'Latest reading ' + last.t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  $('mn').textContent = fmt(Math.min(...data.map(d => d.lo)));
+  $('mx').textContent = fmt(Math.max(...data.map(d => d.hi)));
+  $('av').textContent = fmt(data.reduce((s, d) => s + d.c, 0) / data.length);
+  draw();
+}
+
+const W = 700, H = 260, L = 46, R = 10, T = 10, B = 26;
+let X, Y;
+function draw() {
+  const t0 = data[0].t.getTime(), t1 = Math.max(data[data.length - 1].t.getTime(), t0 + 1);
+  let lo = Math.min(...data.map(d => cv(d.lo))), hi = Math.max(...data.map(d => cv(d.hi)));
+  if (hi - lo < 1) { lo -= .5; hi += .5; }
+  X = t => L + (t - t0) / (t1 - t0) * (W - L - R);
+  Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const gap = 3 * (hours <= 6 ? 60e3 : hours <= 24 ? 300e3 : 1800e3);
+  const segs = []; let cur = [];
+  data.forEach((d, i) => {
+    if (i && d.t - data[i - 1].t > gap) { segs.push(cur); cur = []; }
+    cur.push(d);
+  });
+  segs.push(cur);
+  let s = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + (hi - lo) * i / 4, y = Y(v);
+    s += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--ln)"/><text x="${L - 6}" y="${y + 4}" text-anchor="end" font-size="12" fill="var(--mut)">${v.toFixed(1)}</text>`;
+    const tt = new Date(t0 + (t1 - t0) * i / 4);
+    const lab = hours <= 24 ? tt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : tt.toLocaleDateString([], { weekday: 'short', hour: 'numeric' });
+    s += `<text x="${X(tt.getTime())}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}" font-size="12" fill="var(--mut)">${lab}</text>`;
+  }
+  segs.forEach(g => {
+    const up = g.map(d => `${X(d.t)},${Y(cv(d.hi))}`), dn = g.map(d => `${X(d.t)},${Y(cv(d.lo))}`).reverse();
+    s += `<polygon points="${up.concat(dn).join(' ')}" fill="var(--ac)" opacity=".15"/>`;
+    s += g.length > 1
+      ? `<polyline points="${g.map(d => `${X(d.t)},${Y(cv(d.c))}`).join(' ')}" fill="none" stroke="var(--ac)" stroke-width="2" stroke-linejoin="round"/>`
+      : `<circle cx="${X(g[0].t)}" cy="${Y(cv(g[0].c))}" r="3" fill="var(--ac)"/>`;
+  });
+  s += '<circle id="dot" r="4" fill="var(--ac)" hidden/>';
+  $('ch').innerHTML = s;
+}
+
+$('ch').addEventListener('pointermove', e => {
+  if (!data.length) return;
+  const r = $('ch').getBoundingClientRect(), px = (e.clientX - r.left) / r.width * W;
+  let best = data[0];
+  data.forEach(d => { if (Math.abs(X(d.t) - px) < Math.abs(X(best.t) - px)) best = d; });
+  const dot = $('dot');
+  if (dot) { dot.setAttribute('cx', X(best.t)); dot.setAttribute('cy', Y(cv(best.c))); dot.removeAttribute('hidden'); }
+  $('tip').textContent = best.t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '  ·  ' + fmt(best.c);
+});
+$('ch').addEventListener('pointerleave', () => { $('tip').innerHTML = '&nbsp;'; const d = $('dot'); if (d) d.setAttribute('hidden', ''); });
+
+$('u').onclick = () => { unit = unit === 'C' ? 'F' : 'C'; store.set('unit', unit); buildRanges(); if (data.length) render(); };
+$('gear').onclick = () => showCfg(true);
+$('back').onclick = () => { showCfg(false); };
+$('save').onclick = () => {
+  store.set('url', $('f1').value.trim()); store.set('key', $('f2').value.trim()); store.set('vk', $('f3').value.trim());
+  showCfg(false); load();
+};
+
+buildRanges(); load(); setInterval(load, 60000);
+</script>
+</body>
+</html>
