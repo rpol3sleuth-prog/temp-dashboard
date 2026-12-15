@@ -23,7 +23,8 @@ svg{width:100%;height:auto;display:block;touch-action:pan-y}
 #tip{min-height:20px;font-size:14px}
 #msg{color:var(--ac);font-size:14px;margin:0 0 8px}
 label{display:block;margin:8px 0 2px;font-size:14px}
-input{width:100%;font:inherit;padding:8px;border:1px solid var(--ln);border-radius:8px;background:var(--bg);color:var(--tx)}
+input,select{width:100%;font:inherit;padding:8px;border:1px solid var(--ln);border-radius:8px;background:var(--bg);color:var(--tx)}
+.ev{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--bd);font-size:14px}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -45,6 +46,34 @@ input{width:100%;font:inherit;padding:8px;border:1px solid var(--ln);border-radi
       <div><span class="mut">Avg</span><b id="av">--</b></div>
       <div><span class="mut">Max</span><b id="mx">--</b></div>
     </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px">Heating now</h3>
+      <div id="hsrc" class="row"></div>
+      <div class="row" style="margin-top:8px">
+        <input id="hnew" placeholder="Add a source" style="flex:1;min-width:120px">
+        <input id="hat" type="datetime-local" title="Since (empty = now)" style="flex:1;min-width:150px">
+      </div>
+      <div class="row" style="margin-top:8px"><button id="happly" class="on">Apply</button><button id="hoff">All off</button></div>
+      <p id="hmsg" class="mut" style="margin:8px 0 0">Tap the sources that are on, then Apply. Empty time = now.</p>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px">Events</h3>
+      <div class="row">
+        <select id="ecat" style="width:auto"><option value="location">Location</option><option value="heating">Heating</option><option value="note">Note</option></select>
+        <input id="elab" list="elabs" placeholder="e.g. Living room, Heat pump" style="flex:1;min-width:140px">
+        <datalist id="elabs"></datalist>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="etime" type="datetime-local" style="flex:1;min-width:150px">
+        <input id="eend" type="datetime-local" title="End time" hidden style="flex:1;min-width:150px">
+        <input id="enote" placeholder="Note (optional)" style="flex:2;min-width:140px">
+        <button id="eadd" class="on">Add</button><button id="ecancel" hidden>Cancel</button>
+      </div>
+      <p class="mut" style="margin:8px 0 0">Leave the time empty for now. A new Location ends the previous one. Heat sources can run together: add each one, and press End when it turns off.</p>
+      <p id="evmsg" class="mut" style="margin:4px 0"></p>
+      <div id="evlist"></div>
+    </div>
+    <p class="mut" style="text-align:center;font-size:12px">Dashboard version 0.5 (heating state, event editing)</p>
   </div>
   <div id="cfg" class="card" hidden>
     <h2 style="margin-top:0">Settings</h2>
@@ -95,6 +124,7 @@ async function load() {
     if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.message || 'HTTP ' + r.status); }
     data = (await r.json()).map(d => ({ t: new Date(d.t), c: d.c, lo: d.lo, hi: d.hi }));
     $('msg').textContent = '';
+    await loadEvents();
     render();
   } catch (e) {
     $('msg').textContent = e.message === 'invalid key' ? 'Viewer key rejected. Check Settings.' : 'Could not load data: ' + e.message;
@@ -131,7 +161,7 @@ function draw() {
     cur.push(d);
   });
   segs.push(cur);
-  let s = '';
+  let s = bands();
   for (let i = 0; i <= 4; i++) {
     const v = lo + (hi - lo) * i / 4, y = Y(v);
     s += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--ln)"/><text x="${L - 6}" y="${y + 4}" text-anchor="end" font-size="12" fill="var(--mut)">${v.toFixed(1)}</text>`;
@@ -168,6 +198,150 @@ $('save').onclick = () => {
   store.set('url', $('f1').value.trim()); store.set('key', $('f2').value.trim()); store.set('vk', $('f3').value.trim());
   showCfg(false); load();
 };
+
+const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const COL = { location: '#3b82f6', heating: '#f59e0b', note: '#8b5cf6' };
+let events = [];
+
+async function rpc(fn, args) {
+  const c = cfg(), h = { 'Content-Type': 'application/json', apikey: c.key };
+  if (c.key.startsWith('eyJ')) h.Authorization = 'Bearer ' + c.key;
+  const r = await fetch(c.url.replace(/\/+$/, '') + '/rest/v1/rpc/' + fn,
+    { method: 'POST', headers: h, body: JSON.stringify(Object.assign({ p_key: c.vk }, args)) });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((j && j.message) || 'HTTP ' + r.status);
+  return j;
+}
+
+async function loadEvents() {
+  try {
+    const rows = await rpc('get_events', { p_hours: hours });
+    events = rows.map(e => ({ id: e.id, cat: e.category, label: e.label, note: e.note, s: new Date(e.started_at), e: e.ended_at ? new Date(e.ended_at) : null }));
+    $('evmsg').textContent = '';
+  } catch (x) {
+    events = [];
+    $('evmsg').textContent = 'Events unavailable: ' + x.message;
+  }
+  renderEvents();
+}
+
+function bands() {
+  if (!events.length || !data.length) return '';
+  const t0 = data[0].t.getTime(), t1 = data[data.length - 1].t.getTime();
+  const lanes = [...new Set(events.filter(e => e.cat === 'heating' && e.label !== 'None').map(e => e.label))];
+  let s = '';
+  events.forEach(ev => {
+    const st = ev.s.getTime();
+    if (st > t1) return;
+    if (ev.cat === 'heating' && ev.label === 'None') return;
+    const col = COL[ev.cat] || '#888';
+    if (ev.cat === 'note') {
+      if (st < t0) return;
+      const x = X(st);
+      s += `<line x1="${x}" x2="${x}" y1="${T}" y2="${H - B}" stroke="${col}" stroke-dasharray="3 3"/><text x="${x + 3}" y="${T + 10}" font-size="11" fill="${col}">${esc(ev.label)}</text>`;
+      return;
+    }
+    const en = ev.e ? ev.e.getTime() : t1;
+    if (en < t0) return;
+    const x0 = X(Math.max(st, t0)), w = Math.max(X(Math.min(en, t1)) - x0, 2);
+    if (ev.cat === 'heating') {
+      const y = T + 16 + lanes.indexOf(ev.label) * 12;
+      s += `<rect x="${x0}" y="${y}" width="${w}" height="10" rx="2" fill="${col}" opacity=".5"/><text x="${x0 + 3}" y="${y + 8}" font-size="9" fill="var(--tx)">${esc(ev.label)}</text>`;
+    } else {
+      s += `<rect x="${x0}" y="${T}" width="${w}" height="${H - T - B}" fill="${col}" opacity=".13"/><text x="${x0 + 3}" y="${T + 10}" font-size="11" fill="${col}">${esc(ev.label)}</text>`;
+    }
+  });
+  return s;
+}
+
+function renderEvents() {
+  const fmtT = t => t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const box = $('evlist');
+  box.innerHTML = '';
+  $('elabs').innerHTML = '';
+  [...new Set(events.filter(e => e.label !== 'None').map(e => e.label))].forEach(l => { const o = document.createElement('option'); o.value = l; $('elabs').appendChild(o); });
+  events.slice().sort((a, b) => b.s - a.s).forEach(ev => {
+    const d = document.createElement('div'); d.className = 'ev';
+    const t = document.createElement('div');
+    t.textContent = `${ev.label === 'None' ? 'No heating' : ev.label} (${ev.cat}) ${fmtT(ev.s)}` + (ev.cat === 'note' ? '' : ' → ' + (ev.e ? fmtT(ev.e) : 'now')) + (ev.note ? ' · ' + ev.note : '');
+    const a = document.createElement('div'); a.className = 'row';
+    if (!ev.e && ev.cat !== 'note') {
+      const b = document.createElement('button'); b.textContent = 'End';
+      b.onclick = () => evAct('end_event', { p_id: ev.id });
+      a.appendChild(b);
+    }
+    const ed = document.createElement('button'); ed.textContent = 'Edit';
+    ed.onclick = () => { setEdit(ev); $('elab').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+    a.appendChild(ed);
+    const x = document.createElement('button'); x.textContent = 'Delete';
+    x.onclick = () => { if (confirm('Delete this event?')) evAct('delete_event', { p_id: ev.id }); };
+    a.appendChild(x);
+    d.appendChild(t); d.appendChild(a); box.appendChild(d);
+  });
+  renderHeat();
+}
+
+async function evAct(fn, args) {
+  try { await rpc(fn, args); await loadEvents(); if (data.length) draw(); }
+  catch (x) { $('evmsg').textContent = x.message; }
+}
+
+let editId = null, heatSel = new Set(), heatDirty = false;
+const toLocal = d => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
+function setEdit(ev) {
+  editId = ev ? ev.id : null;
+  $('eadd').textContent = ev ? 'Save' : 'Add';
+  $('ecancel').hidden = !ev; $('eend').hidden = !ev; $('ecat').disabled = !!ev;
+  if (ev) {
+    $('ecat').value = ev.cat; $('elab').value = ev.label; $('etime').value = toLocal(ev.s);
+    $('eend').value = ev.e ? toLocal(ev.e) : ''; $('enote').value = ev.note || '';
+    $('evmsg').textContent = 'Editing: change the fields, then Save. Clear the end time to make it ongoing.';
+  } else {
+    $('elab').value = ''; $('enote').value = ''; $('etime').value = ''; $('eend').value = '';
+  }
+}
+$('ecancel').onclick = () => setEdit(null);
+
+$('eadd').onclick = async () => {
+  const label = $('elab').value.trim(), v = $('etime').value;
+  if (!label) { $('evmsg').textContent = 'Enter a label first.'; return; }
+  if (editId) {
+    if (!v) { $('evmsg').textContent = 'A start time is needed.'; return; }
+    const en = $('eend').value;
+    await evAct('edit_event', { p_id: editId, p_label: label, p_started: new Date(v).toISOString(), p_ended: en ? new Date(en).toISOString() : null, p_note: $('enote').value.trim() || null });
+  } else {
+    await evAct('add_event', { p_category: $('ecat').value, p_label: label, p_note: $('enote').value.trim() || null, p_started: v ? new Date(v).toISOString() : null });
+  }
+  setEdit(null);
+};
+
+function renderHeat() {
+  const open = events.filter(e => e.cat === 'heating' && !e.e && e.label !== 'None').map(e => e.label);
+  if (!heatDirty) heatSel = new Set(open);
+  const known = [...new Set(events.filter(e => e.cat === 'heating' && e.label !== 'None').map(e => e.label).concat([...heatSel]))];
+  const box = $('hsrc'); box.innerHTML = '';
+  known.forEach(l => {
+    const b = document.createElement('button'); b.textContent = l; b.className = heatSel.has(l) ? 'on' : '';
+    b.onclick = () => { if (heatSel.has(l)) heatSel.delete(l); else heatSel.add(l); heatDirty = true; renderHeat(); };
+    box.appendChild(b);
+  });
+  if (!known.length) box.textContent = 'No sources yet. Type one below.';
+}
+
+async function applyHeat(list) {
+  const nw = $('hnew').value.trim();
+  if (nw) list = list.concat([nw]);
+  const v = $('hat').value;
+  try {
+    await rpc('set_heating', { p_sources: list, p_at: v ? new Date(v).toISOString() : null });
+    heatDirty = false; $('hnew').value = ''; $('hat').value = '';
+    $('hmsg').textContent = list.length ? 'Heating set: ' + list.join(', ') : 'Heating set: all off';
+    await loadEvents(); if (data.length) draw();
+  } catch (x) { $('hmsg').textContent = x.message; }
+}
+$('happly').onclick = () => applyHeat([...heatSel]);
+$('hoff').onclick = () => { heatSel = new Set(); $('hnew').value = ''; applyHeat([]); };
 
 buildRanges(); load(); setInterval(load, 60000);
 </script>
