@@ -32,8 +32,8 @@ input,select{width:100%;font:inherit;padding:8px;border:1px solid var(--ln);bord
 <main>
   <div id="main">
     <div class="card top">
-      <div><div id="cur">--</div><div class="mut" id="upd">Loading…</div></div>
-      <div class="row"><button id="u">°F</button><button id="gear">Settings</button></div>
+      <div><div id="cur">--</div><div class="mut" id="upd">Loading…</div><div class="mut" id="outnow"></div></div>
+      <div class="row"><button id="u">°F</button><button id="outbtn">Outdoor</button><button id="gear">Settings</button></div>
     </div>
     <div class="card">
       <div class="row" id="ranges" style="margin-bottom:12px"></div>
@@ -81,6 +81,7 @@ input,select{width:100%;font:inherit;padding:8px;border:1px solid var(--ln);bord
     <label for="f1">Supabase project URL</label><input id="f1" placeholder="https://xxxx.supabase.co" autocomplete="off">
     <label for="f2">Publishable (anon) key</label><input id="f2" autocomplete="off">
     <label for="f3">Viewer key</label><input id="f3" type="password" autocomplete="off">
+    <label for="f4">Outdoor location, optional (latitude, longitude)</label><input id="f4" placeholder="latitude, longitude" autocomplete="off">
     <div class="row" style="margin-top:12px"><button id="save" class="on">Save</button><button id="back">Cancel</button></div>
   </div>
 </main>
@@ -91,7 +92,7 @@ const store = {
   set(k, v){ try { localStorage.setItem(k, v); } catch (e) {} }
 };
 let hours = +store.get('hours') || 24, unit = store.get('unit') || 'C', data = [];
-const cfg = () => ({ url: store.get('url') || '', key: store.get('key') || '', vk: store.get('vk') || '' });
+const cfg = () => ({ url: store.get('url') || '', key: store.get('key') || '', vk: store.get('vk') || '', ll: store.get('ll') || '' });
 const cv = c => unit === 'F' ? c * 9 / 5 + 32 : c;
 const fmt = c => cv(c).toFixed(1) + '°' + unit;
 const RANGES = [[1, '1h'], [6, '6h'], [24, '24h'], [168, '7d']];
@@ -110,7 +111,7 @@ function buildRanges() {
 
 function showCfg(on) {
   $('cfg').hidden = !on; $('main').hidden = on;
-  if (on) { const c = cfg(); $('f1').value = c.url; $('f2').value = c.key; $('f3').value = c.vk; }
+  if (on) { const c = cfg(); $('f1').value = c.url; $('f2').value = c.key; $('f3').value = c.vk; $('f4').value = c.ll; }
 }
 
 async function load() {
@@ -125,6 +126,7 @@ async function load() {
     data = (await r.json()).map(d => ({ t: new Date(d.t), c: d.c, lo: d.lo, hi: d.hi }));
     $('msg').textContent = '';
     await loadEvents();
+    await loadOutdoor();
     render();
   } catch (e) {
     $('msg').textContent = e.message === 'invalid key' ? 'Viewer key rejected. Check Settings.' : 'Could not load data: ' + e.message;
@@ -146,10 +148,13 @@ function render() {
   draw();
 }
 
-const W = 700, H = 260, L = 46, R = 10, T = 10, B = 26;
+const W = 700, H = 260, L = 46, T = 10, B = 26;
+let R = 10;
 let X, Y;
 function draw() {
   const t0 = data[0].t.getTime(), t1 = Math.max(data[data.length - 1].t.getTime(), t0 + 1);
+  const od = showOut ? outd.filter(p => p.t.getTime() >= t0 && p.t.getTime() <= t1) : [];
+  R = od.length > 1 ? 46 : 10;                      // leave room for the outdoor axis
   let lo = Math.min(...data.map(d => cv(d.lo))), hi = Math.max(...data.map(d => cv(d.hi)));
   if (hi - lo < 1) { lo -= .5; hi += .5; }
   X = t => L + (t - t0) / (t1 - t0) * (W - L - R);
@@ -176,6 +181,13 @@ function draw() {
       ? `<polyline points="${g.map(d => `${X(d.t)},${Y(cv(d.c))}`).join(' ')}" fill="none" stroke="var(--ac)" stroke-width="2" stroke-linejoin="round"/>`
       : `<circle cx="${X(g[0].t)}" cy="${Y(cv(g[0].c))}" r="3" fill="var(--ac)"/>`;
   });
+  if (od.length > 1) {                              // outdoor temperature, on its own scale at the right
+    let l2 = Math.min(...od.map(p => cv(p.c))), h2 = Math.max(...od.map(p => cv(p.c)));
+    if (h2 - l2 < 1) { l2 -= .5; h2 += .5; }
+    const Y2 = v => T + (h2 - v) / (h2 - l2) * (H - T - B);
+    s += `<polyline points="${od.map(p => `${X(p.t.getTime())},${Y2(cv(p.c))}`).join(' ')}" fill="none" stroke="#0ea5e9" stroke-width="2" stroke-dasharray="6 3"/>`;
+    for (let i = 0; i <= 4; i++) { const v = l2 + (h2 - l2) * i / 4; s += `<text x="${W - R + 4}" y="${Y2(v) + 4}" font-size="12" fill="#0ea5e9">${v.toFixed(1)}</text>`; }
+  }
   s += '<circle id="dot" r="4" fill="var(--ac)" hidden/>';
   $('ch').innerHTML = s;
 }
@@ -195,7 +207,7 @@ $('u').onclick = () => { unit = unit === 'C' ? 'F' : 'C'; store.set('unit', unit
 $('gear').onclick = () => showCfg(true);
 $('back').onclick = () => { showCfg(false); };
 $('save').onclick = () => {
-  store.set('url', $('f1').value.trim()); store.set('key', $('f2').value.trim()); store.set('vk', $('f3').value.trim());
+  store.set('url', $('f1').value.trim()); store.set('key', $('f2').value.trim()); store.set('vk', $('f3').value.trim()); store.set('ll', $('f4').value.trim()); store.set('stn', '');
   showCfg(false); load();
 };
 
@@ -342,6 +354,61 @@ async function applyHeat(list) {
 }
 $('happly').onclick = () => applyHeat([...heatSel]);
 $('hoff').onclick = () => { heatSel = new Set(); $('hnew').value = ''; applyHeat([]); };
+
+let outd = [], outSrc = '', showOut = store.get('out') !== '0';
+const km = (a, b, c, d) => { const r = x => x * Math.PI / 180, q = Math.sin(r(c - a) / 2) ** 2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(r(d - b) / 2) ** 2; return 12742 * Math.asin(Math.sqrt(q)); };
+const getJson = async u => { const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+
+// Nearest National Weather Service station that has reported a temperature in the last 90 minutes
+async function pickStation(force) {
+  const raw = cfg().ll, ll = raw.split(',').map(Number);
+  if (ll.length !== 2 || ll.some(isNaN)) throw new Error('Outdoor location must look like: 40.7128, -74.0060');
+  const c = JSON.parse(store.get('stn') || 'null');
+  if (!force && c && c.ll === raw && Date.now() - c.at < 864e5) return c;
+  const p = await getJson('https://api.weather.gov/points/' + ll[0].toFixed(4) + ',' + ll[1].toFixed(4));
+  const list = await getJson(p.properties.observationStations);
+  const cands = list.features.map(f => ({ id: f.properties.stationIdentifier, name: f.properties.name, km: km(ll[0], ll[1], f.geometry.coordinates[1], f.geometry.coordinates[0]) })).sort((a, b) => a.km - b.km).slice(0, 10);
+  for (const s of cands) {
+    try {
+      const o = (await getJson('https://api.weather.gov/stations/' + s.id + '/observations/latest')).properties;
+      if (o.temperature.value != null && Date.now() - new Date(o.timestamp) < 90 * 60e3) { const st = Object.assign({ ll: raw, at: Date.now() }, s); store.set('stn', JSON.stringify(st)); return st; }
+    } catch (e) { /* try the next station */ }
+  }
+  throw new Error('No nearby station has a recent temperature.');
+}
+
+async function nwsSeries(st) {
+  const end = new Date(), start = new Date(end - hours * 3600e3);
+  const j = await getJson('https://api.weather.gov/stations/' + st.id + '/observations?start=' + start.toISOString() + '&end=' + end.toISOString() + '&limit=500');
+  return j.features.map(f => ({ t: new Date(f.properties.timestamp), c: f.properties.temperature.value })).filter(p => p.c != null).sort((a, b) => a.t - b.t);
+}
+
+// Fallback: hourly values from a weather model (not a station), through Open-Meteo
+async function modelSeries(ll) {
+  const j = await getJson('https://api.open-meteo.com/v1/forecast?latitude=' + ll[0] + '&longitude=' + ll[1] + '&hourly=temperature_2m&past_days=7&forecast_days=1&timezone=GMT');
+  const cut = Date.now() - hours * 3600e3;
+  return j.hourly.time.map((t, i) => ({ t: new Date(t + ':00Z'), c: j.hourly.temperature_2m[i] })).filter(p => p.c != null && p.t <= Date.now() && p.t >= cut);
+}
+
+async function loadOutdoor() {
+  outd = []; outSrc = '';
+  if (!cfg().ll || !showOut) { $('outnow').textContent = ''; return; }
+  try {
+    let st = await pickStation(false);
+    try { outd = await nwsSeries(st); if (!outd.length || Date.now() - outd[outd.length - 1].t > 3 * 3600e3) { st = await pickStation(true); outd = await nwsSeries(st); } }
+    catch (e) { st = await pickStation(true); outd = await nwsSeries(st); }
+    outSrc = st.id + ', ' + st.km.toFixed(1) + ' km away';
+  } catch (e) {
+    try { outd = await modelSeries(cfg().ll.split(',').map(Number)); outSrc = 'weather model, not a station'; }
+    catch (e2) { $('outnow').textContent = 'Outdoor data unavailable: ' + e.message; return; }
+  }
+  if (outd.length) {
+    const l = outd[outd.length - 1];
+    $('outnow').textContent = 'Outside ' + fmt(l.c) + ' (' + outSrc + ', ' + Math.round((Date.now() - l.t) / 60000) + ' min ago, dashed line, right axis)';
+  }
+}
+$('outbtn').onclick = async () => { showOut = !showOut; store.set('out', showOut ? '1' : '0'); $('outbtn').className = showOut ? 'on' : ''; await loadOutdoor(); if (data.length) draw(); };
+$('outbtn').className = showOut ? 'on' : '';
 
 buildRanges(); load(); setInterval(load, 60000);
 </script>
